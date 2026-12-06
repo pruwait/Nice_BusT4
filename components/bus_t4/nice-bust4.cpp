@@ -590,40 +590,65 @@ void NiceBusT4::parse_status_packet (const std::vector<uint8_t> &data) {
 
           case STA:
             ESP_LOGI(TAG,  "Подменю Статус в движении" );
-            switch (data[11]) { // sub_run_cmd2
-              case STA_OPENING:
-              case 0x83: // Road 400
-                ESP_LOGI(TAG, "Движение: Открывается" );
-                this->current_operation = COVER_OPERATION_OPENING;
-                break;
-              case STA_CLOSING:
-              case 0x84: // Road 400
-                ESP_LOGI(TAG,  "Движение: Закрывается" );
-                this->current_operation = COVER_OPERATION_CLOSING;
-                break;
-              case CLOSED:
-                ESP_LOGI(TAG,  "Движение: Закрыто" );
-                this->current_operation = COVER_OPERATION_IDLE;
-                this->position = COVER_CLOSED;
-                break;
-              case OPENED:
-                ESP_LOGI(TAG, "Движение: Открыто");
-                this->current_operation = COVER_OPERATION_IDLE;
-                this->position = COVER_OPEN;
-                break;
-              case STOPPED:
-                ESP_LOGI(TAG, "Движение: Остановлено");
-                this->current_operation = COVER_OPERATION_IDLE;
-                request_position();
-                break;
-              default: // sub_run_cmd2
-                ESP_LOGI(TAG,  "Движение: %X", data[11] );
+            {
+              const uint16_t raw_pos = (data[12] << 8) + data[13];
+              const int32_t position_span = static_cast<int32_t>(_pos_opn) - _pos_cls;
 
-                
-            } // switch sub_run_cmd2
+              // Some control units report state 02 during both directions. Use position
+              // changes to correct the direction once movement is measurable.
+              if (_have_last_motion_pos && position_span != 0) {
+                const int32_t delta = static_cast<int32_t>(raw_pos) - _last_motion_pos;
+                if (delta >= 3 || delta <= -3) {
+                  const bool opening = (delta > 0) == (position_span > 0);
+                  this->current_operation = opening ? COVER_OPERATION_OPENING : COVER_OPERATION_CLOSING;
+                  _motion_direction_from_position = true;
+                }
+              }
+              _last_motion_pos = raw_pos;
+              _have_last_motion_pos = true;
 
-            update_position((data[12] << 8) + data[13]);
+              switch (data[11]) { // sub_run_cmd2
+                case STA_OPENING:
+                  ESP_LOGI(TAG, "Движение: Открывается" );
+                  if (!_motion_direction_from_position)
+                    this->current_operation = COVER_OPERATION_OPENING;
+                  break;
+                case STA_CLOSING:
+                  ESP_LOGI(TAG,  "Движение: Закрывается" );
+                  if (!_motion_direction_from_position)
+                    this->current_operation = COVER_OPERATION_CLOSING;
+                  break;
+                case 0x83:
+                case 0x84:
+                  // The meaning of these values in movement events is not established.
+                  ESP_LOGI(TAG, "Событие движения с неизвестным кодом направления: %X", data[11]);
+                  break;
+                case CLOSED:
+                  ESP_LOGI(TAG,  "Движение: Закрыто" );
+                  this->current_operation = COVER_OPERATION_IDLE;
+                  this->position = COVER_CLOSED;
+                  _motion_direction_from_position = false;
+                  break;
+                case OPENED:
+                  ESP_LOGI(TAG, "Движение: Открыто");
+                  this->current_operation = COVER_OPERATION_IDLE;
+                  this->position = COVER_OPEN;
+                  _motion_direction_from_position = false;
+                  break;
+                case STOPPED:
+                  ESP_LOGI(TAG, "Движение: Остановлено");
+                  this->current_operation = COVER_OPERATION_IDLE;
+                  _motion_direction_from_position = false;
+                  request_position();
+                  break;
+                default: // sub_run_cmd2
+                  ESP_LOGI(TAG,  "Движение: %X", data[11] );
+              } // switch sub_run_cmd2
+
+              update_position(raw_pos);
+            }
             break; //STA
+
 
           default: // sub_inf_cmd
             ESP_LOGI(TAG,  "Подменю %X", data[10] );
